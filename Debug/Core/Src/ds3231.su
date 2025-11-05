@@ -1,0 +1,4 @@
+ds3231.c:26:6:ds3231_init	32	static
+ds3231.c:52:6:ds3231_Write	40	static
+ds3231.c:85:6:ds3231_ReadTime	32	static
+ds3231.c:104:6:ds3231_TickSecond	4	static

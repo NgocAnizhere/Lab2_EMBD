@@ -1,0 +1,334 @@
+/*
+ * VISUAL FLOW DIAGRAM
+ * Shows how all 3 exercises work together
+ */
+
+/*
+═══════════════════════════════════════════════════════════════════════════
+                          SYSTEM ARCHITECTURE
+═══════════════════════════════════════════════════════════════════════════
+
+                         ┌─────────────────┐
+                         │   UART ISR      │
+                         │  (Interrupt)    │
+                         └────────┬────────┘
+                                  │
+                         Receive 1 byte
+                                  │
+                                  ▼
+                         ┌─────────────────┐
+                         │  Ring Buffer    │
+                         │  Store byte     │
+                         │  Set flag       │
+                         └────────┬────────┘
+                                  │
+                                  ▼
+                         ┌─────────────────┐
+                         │   Main Loop     │
+                         │   (50ms tick)   │
+                         └────────┬────────┘
+                                  │
+                    ┌─────────────┼─────────────┐
+                    │             │             │
+                    ▼             ▼             ▼
+              ┌─────────┐   ┌─────────┐   ┌─────────┐
+              │ Button  │   │  LCD    │   │  UART   │
+              │ Scan    │   │ Update  │   │ Process │
+              └─────────┘   └─────────┘   └────┬────┘
+                                                │
+                            Check current_exercise_mode
+                                                │
+                    ┌───────────────────────────┼───────────────────────────┐
+                    │                           │                           │
+                    ▼                           ▼                           ▼
+              ┌──────────┐              ┌──────────┐              ┌──────────┐
+              │  exc1()  │              │  exc2()  │              │  exc3()  │
+              │  Echo    │              │  Update  │              │  Update  │
+              │          │              │  Time    │              │  +Retry  │
+              └──────────┘              └──────────┘              └──────────┘
+
+═══════════════════════════════════════════════════════════════════════════
+                          EXERCISE 1 FLOW
+═══════════════════════════════════════════════════════════════════════════
+
+User types 'A'
+     │
+     ▼
+[UART Interrupt]
+     │
+     ▼
+Store 'A' in ring buffer
+Set uart_data_ready_flag = 1
+     │
+     ▼
+[Main Loop - 50ms later]
+     │
+     ▼
+exc1() called
+     │
+     ▼
+Check flag = 1?
+     │
+     ▼ YES
+Get 'A' from ring buffer
+     │
+     ▼
+Send 'A' back to UART
+     │
+     ▼
+Clear flag
+     │
+     ▼
+User sees 'A' echoed
+
+═══════════════════════════════════════════════════════════════════════════
+                          EXERCISE 2 FLOW
+═══════════════════════════════════════════════════════════════════════════
+
+User presses Button 3
+     │
+     ▼
+update_state = REQUEST_HOURS
+     │
+     ▼
+[Main Loop]
+     │
+     ▼
+exc2() called
+     │
+     ▼
+Send "Hours: " to terminal
+update_state = WAIT_HOURS
+     │
+     ▼
+User types "14" + Enter
+     │
+     ▼
+[UART Interrupt × 3]
+Store '1', '4', '\n' in buffer
+     │
+     ▼
+[Main Loop]
+     │
+     ▼
+exc2() reads buffer
+Parse "14" → value = 14
+Validate: 0 ≤ 14 ≤ 23 ✓
+temp_hours = 14
+update_state = REQUEST_MINUTES
+     │
+     ▼
+Send "Minutes: "
+Wait for input...
+     │
+     ▼
+(Repeat for minutes and seconds)
+     │
+     ▼
+update_state = COMPLETE
+     │
+     ▼
+Write to DS3231:
+  - ds3231_Write(HOUR, 14)
+  - ds3231_Write(MIN, 30)
+  - ds3231_Write(SEC, 45)
+     │
+     ▼
+Send "Time updated successfully!"
+update_state = IDLE
+
+═══════════════════════════════════════════════════════════════════════════
+                          EXERCISE 3 FLOW
+═══════════════════════════════════════════════════════════════════════════
+
+Same as Exercise 2, PLUS:
+
+[Main Loop - every 50ms]
+     │
+     ▼
+exc3() called
+     │
+     ▼
+Increment timeout_counter++
+     │
+     ▼
+Check: timeout_counter ≥ 200? (10 seconds)
+     │
+     ├─ NO: Continue waiting
+     │
+     └─ YES: TIMEOUT!
+          │
+          ▼
+     request_retry_count++
+          │
+          ▼
+     Check: retry_count ≥ 3?
+          │
+          ├─ NO: Resend request
+          │       timeout_counter = 0
+          │       update_state = REQUEST_HOURS (again)
+          │
+          └─ YES: ERROR!
+                  │
+                  ▼
+             Send "ERROR: No response after 3 retries!"
+             update_state = ERROR
+                  │
+                  ▼
+             Reset to IDLE
+
+Invalid Input Handling:
+─────────────────────
+User types "25" (invalid hour)
+     │
+     ▼
+Parse "25" → value = 25
+     │
+     ▼
+Validate: 0 ≤ 25 ≤ 23 ✗
+     │
+     ▼
+request_retry_count++
+     │
+     ▼
+Send "Invalid hours!"
+     │
+     ▼
+Check: retry_count ≥ 3?
+     │
+     ├─ NO: Resend "Hours: "
+     │
+     └─ YES: Send "Too many invalid attempts!"
+             update_state = ERROR
+
+═══════════════════════════════════════════════════════════════════════════
+                          STATE MACHINE DIAGRAM
+═══════════════════════════════════════════════════════════════════════════
+
+┌────────────────┐
+│  UPDATE_IDLE   │ ◄──────────────────────────┐
+└───────┬────────┘                            │
+        │                                     │
+    Button 3 pressed                          │
+        │                                     │
+        ▼                                     │
+┌──────────────────┐                          │
+│ REQUEST_HOURS    │                          │
+└───────┬──────────┘                          │
+        │                                     │
+        ▼                                     │
+┌──────────────────┐                          │
+│  WAIT_HOURS      │ ◄─────────┐              │
+└───────┬──────────┘           │              │
+        │                  Timeout/           │
+    Valid input           Invalid             │
+        │                      │              │
+        ▼                      │              │
+┌──────────────────┐           │              │
+│ REQUEST_MINUTES  │           │              │
+└───────┬──────────┘           │              │
+        │                      │              │
+        ▼                      │              │
+┌──────────────────┐           │              │
+│  WAIT_MINUTES    │ ◄─────────┤              │
+└───────┬──────────┘           │              │
+        │                      │              │
+    Valid input                │              │
+        │                      │              │
+        ▼                      │              │
+┌──────────────────┐           │              │
+│ REQUEST_SECONDS  │           │              │
+└───────┬──────────┘           │              │
+        │                      │              │
+        ▼                      │              │
+┌──────────────────┐           │              │
+│  WAIT_SECONDS    │ ◄─────────┘              │
+└───────┬──────────┘                          │
+        │                                     │
+    Valid input                               │
+        │                                     │
+        ▼                                     │
+┌──────────────────┐                          │
+│ UPDATE_COMPLETE  │                          │
+└───────┬──────────┘                          │
+        │                                     │
+    Write to DS3231                           │
+        │                                     │
+        └─────────────────────────────────────┘
+                                              │
+    ┌────────────────┐                        │
+    │ UPDATE_ERROR   │ ───────────────────────┘
+    └────────────────┘
+     (3 retries or
+      3 invalid inputs)
+
+═══════════════════════════════════════════════════════════════════════════
+                          BUTTON MAPPING
+═══════════════════════════════════════════════════════════════════════════
+
+ Matrix Keypad on Kit:
+ ┌────┬────┬────┬────┐
+ │ 0  │ 1  │ 2  │ 3  │
+ ├────┼────┼────┼────┤
+ │ 4  │ 5  │ 6  │ 7  │
+ ├────┼────┼────┼────┤
+ │ 8  │ 9  │ A  │ B  │
+ ├────┼────┼────┼────┤
+ │ C  │ D  │ E  │ F  │
+ └────┴────┴────┴────┘
+
+ Button Functions:
+ [0] → Switch to Exercise 1 (Echo mode)
+ [1] → Switch to Exercise 2 (Time update)
+ [2] → Switch to Exercise 3 (Time update + retry)
+ [3] → Start time update
+ [E] → Send current time to terminal
+
+═══════════════════════════════════════════════════════════════════════════
+                          TIMING DIAGRAM
+═══════════════════════════════════════════════════════════════════════════
+
+Time (ms)    Event
+─────────────────────────────────────────────────────────
+0            Main loop starts
+0            Button scan
+0            LED debug update
+0            DS3231 read time
+0            Mode switch check
+0            LCD update
+0            UART process (exc1/exc2/exc3)
+50           Next iteration
+100          Next iteration
+...
+200          Timeout check (10 seconds in Exercise 3)
+...
+
+Main loop period:     50 ms
+LCD update period:    2000 ms (every 40 loops)
+Timeout period:       10000 ms (every 200 loops)
+
+═══════════════════════════════════════════════════════════════════════════
+                          DATA FLOW
+═══════════════════════════════════════════════════════════════════════════
+
+PC Terminal                Ring Buffer              STM32 Main Loop
+─────────────────          ─────────────            ────────────────
+                                                    
+Type: "14\n"                                        
+   │                                                
+   └──────► UART RX ──────► [1][ ][ ][ ]...        
+                            [4][ ][ ][ ]...        
+                            [\n][ ][ ][ ]...        
+                                 │                  
+                                 │                  
+                                 └──────────────────► Read buffer
+                                                      Parse: "14"
+                                                      Validate: OK
+                                                      Store: temp_hours=14
+                                                      │
+           ◄────────────────────────────────────────┘
+           Display: "Minutes: "
+
+
+═══════════════════════════════════════════════════════════════════════════
+*/
